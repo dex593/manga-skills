@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/draw"
 	"io"
 	"os"
 	"path/filepath"
@@ -54,8 +56,15 @@ func (v *sheet) classify(i int) (regionClass, error) {
 }
 
 func (v *sheet) refreshPixels() {
+	v.refreshArea(v.pic.img.Rect)
+}
+
+func (v *sheet) refreshArea(area image.Rectangle) {
+	if c := v.doc.Peek(); c != nil && c.project != "" {
+		c.projectDirty = true
+	}
 	clear(v.classes)
-	v.pic.rebuild(v.page)
+	v.pic.repaint(v.page, area)
 	v.revision.Set(v.revision.Peek() + 1)
 	v.stage.Repaint()
 }
@@ -68,39 +77,85 @@ func (v *sheet) applyChange(change patch) {
 func (p *page) addLayers(changes []patch) {
 	p.undoSteps = append(p.undoSteps, len(p.edits))
 	p.edits = append(p.edits, changes...)
+	p.syncOrder()
 	p.unsaved = true
 }
 
 func (v *sheet) applyChanges(changes []patch) {
 	v.addLayers(changes)
+	var area image.Rectangle
+	art := false
 	for _, change := range changes {
-		change.apply(v.pic.img)
+		area = area.Union(change.pixels.Rect)
+		art = art || change.text == nil
 	}
-	v.refreshPixels()
+	if art {
+		v.repaintArt(area)
+	} else {
+		v.refreshArea(area)
+	}
+}
+
+func (v *sheet) repaintArt(area image.Rectangle) {
+	if dst, ok := v.pic.img.SubImage(area).(draw.Image); ok {
+		v.render(dst, v.pic.original, area, 0, false)
+	}
+	v.refreshArea(area)
 }
 
 func (v *sheet) redrawLayers(edit func()) {
-	if v.busy.Peek() || len(v.edits) == 0 {
-		return
-	}
-	src, err := v.decode(v.doc.Peek().dir)
-	if err != nil {
-		v.problem.Set(err.Error())
+	if v.busy.Peek() || v.resizing || v.drawing() {
 		return
 	}
 	edit()
-	v.unsaved = len(v.edits) > 0
-	v.pic.img = v.composite(src)
+	v.unsaved = len(v.edits) > 0 || len(v.order) > 0
+	v.pic.img = v.composite(v.pic.original)
 	v.refreshPixels()
 }
 
 func (v *sheet) undo() {
+	if v.polygonOpen() {
+		v.popCorner()
+		return
+	}
+	if !v.canUndo() {
+		return
+	}
 	v.redrawLayers(func() {
+		v.hoverLayer, v.layerPreview = 0, nil
+		v.activeLayer.Set(0)
+		if n := len(v.layerHistory); n > 0 && v.layerHistory[n-1].after == len(v.edits) {
+			prev := v.layerHistory[n-1]
+			v.layerHistory[n-1] = layerUndo{}
+			v.layerHistory = v.layerHistory[:n-1]
+			switch {
+			case prev.removed != 0:
+				v.restoreDeleted(prev)
+			case !prev.bounds.Empty():
+				e := &v.edits[prev.edit-1]
+				e.pixels = copyPixels(e.pixels, prev.bounds)
+				r := prev.before.pixels.Rect
+				draw.Draw(e.pixels, r, prev.before.pixels, r.Min, draw.Src)
+				e.blob = ""
+				v.activeLayer.Set(prev.edit)
+			case prev.edit > 0:
+				if mask := v.edits[prev.edit-1].remaining; mask != nil && mask == v.mask.Peek() {
+					v.setMask(prev.before.remaining)
+				}
+				v.edits[prev.edit-1] = prev.before
+				v.activeLayer.Set(prev.edit)
+			default:
+				v.order = prev.order
+				v.activeLayer.Set(prev.moved)
+			}
+			return
+		}
 		last := len(v.undoSteps) - 1
 		start := v.undoSteps[last]
 		clear(v.edits[start:])
 		v.edits = v.edits[:start]
 		v.undoSteps = v.undoSteps[:last]
+		v.syncOrder()
 	})
 }
 
@@ -227,12 +282,16 @@ func (v *sheet) sendGemini(pageMode bool) {
 	if v.busy.Peek() {
 		return
 	}
-	start := time.Now()
 	job, err := v.webJob(pageMode)
 	if err != nil {
 		v.problem.Set(err.Error())
 		return
 	}
+	v.runGemini(job, false)
+}
+
+func (v *sheet) runGemini(job *webJob, manual bool) {
+	start := time.Now()
 	v.problem.Set("")
 	if job == nil {
 		ui.Current().Toast("Không còn vùng phức tạp cần gửi.")
@@ -258,8 +317,12 @@ func (v *sheet) sendGemini(pageMode bool) {
 				v.problem.Set(genErr.Error())
 				return
 			}
-			v.applyChanges(changes)
-			v.finishWeb(fmt.Sprintf("Đã xóa và ghép lại %d vùng", len(changes)))
+			if manual {
+				v.addManual("Repair", changes[0].pixels, nil)
+			} else {
+				v.applyChanges(changes)
+			}
+			v.finishWeb("")
 			host.Toast(fmt.Sprintf("Đã ghép lại %d vùng · Ctrl+Z để hoàn tác · Lưu PSD để giữ ảnh", len(changes)))
 		})
 	}()
@@ -278,21 +341,21 @@ func (v *sheet) finishWeb(message string) {
 	info.status = message
 	info.now = time.Now()
 	info.done = true
+	if message == "" {
+		info = webProgress{}
+	}
 	v.lastWeb = info
 	v.progress.Set(info)
 	v.busy.Set(false)
 }
 
 func (v *sheet) savePSD() {
+	if v.busy.Peek() || v.resizing || v.drawing() {
+		return
+	}
 	c := v.doc.Peek()
-	base := v.Page + "_clean.psd"
-	if len(v.letters) > 0 {
-		base = v.Page + "_typeset.psd"
-	}
-	if strings.EqualFold(filepath.Ext(c.file), ".json") {
-		base = strings.TrimSuffix(filepath.Base(c.file), "_regions"+filepath.Ext(c.file)) + "_" + base
-	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: v.win, Title: "Lưu ảnh hiện tại dạng PSD", DefaultPath: filepath.Join(filepath.Dir(c.file), base), Filters: []mygo.FileFilter{{Name: "Photoshop PSD", Extensions: []string{"psd"}}}})
+	base := c.outputName(v.page, outputPSD)
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: v.win, Title: "Lưu ảnh hiện tại dạng PSD", DefaultPath: filepath.Join(filepath.Dir(c.documentPath()), base), Filters: []mygo.FileFilter{{Name: "Photoshop PSD", Extensions: []string{"psd"}}}})
 	if err != nil {
 		v.problem.Set(err.Error())
 		return
@@ -320,7 +383,7 @@ func (v *sheet) savePSD() {
 		v.problem.Set("Không lưu được PSD: " + err.Error())
 		return
 	}
-	v.unsaved = false
-	v.typeDirty = false
+	v.markExported(outputPSD)
+	v.revision.Set(v.revision.Peek() + 1)
 	ui.Current().Toast("Đã lưu " + path)
 }

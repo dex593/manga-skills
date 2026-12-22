@@ -423,5 +423,6 @@ func fitCaption(ctx context.Context, lib *fontLibrary, p *page, i int, t typeIte
 		return nil, errors.New("lời quá dài hoặc lấn vùng khác. Rút ngắn câu hoặc đổi font")
 	}
 	best.hidden = p.letters[i].hidden
+	best.outlines = f
 	return best, nil
 }

@@ -76,6 +76,8 @@ GHI_CHU.md
 *.memory.json
 *.context.json
 *.review.json
+*.afang
+*.AFANG
 *.psd
 *.psb
 *.tpl

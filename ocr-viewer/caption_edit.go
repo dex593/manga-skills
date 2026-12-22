@@ -19,6 +19,7 @@ type captionChanges map[slot]*caption
 
 type editRequest struct {
 	text                     string
+	frame                    image.Rectangle
 	preset                   fontPreset
 	group                    *captionGroup
 	color, strokeColor, wrap string
@@ -50,6 +51,9 @@ func captionGroups(pages []*page, target slot, marked []bool) map[string]*captio
 	base := pages[target.page].letters[target.index].info.Preset
 	for j, p := range pages {
 		for i := range p.letters {
+			if p.letters[i].removed {
+				continue
+			}
 			at := slot{j, i}
 			add := func(scope string) { g := groups[scope]; g.slots = append(g.slots, at) }
 			add(chapterScope)
@@ -140,6 +144,9 @@ func refit(ctx context.Context, lib *fontLibrary, pages []*page, target slot, re
 		if err != nil {
 			return fmt.Errorf("%s · vùng %s: %w", p.Page, p.boxes[at.index].id, err)
 		}
+		if req.frame.Empty() {
+			layer.outlines = nil
+		}
 		changes[at] = layer
 		return nil
 	}
@@ -152,6 +159,10 @@ func refit(ctx context.Context, lib *fontLibrary, pages []*page, target slot, re
 		}
 		src := get(at)
 		t := src.info
+		if !req.frame.Empty() {
+			t.Source, t.Safe = rectValues(req.frame), rectValues(req.frame)
+			t.Offset, t.Outset = nil, 0
+		}
 		if req.group == nil {
 			t.Text = req.text
 		}
@@ -454,6 +465,7 @@ func (c *chapter) saveCaptions(changes captionChanges) error {
 	for at := range changes {
 		p := c.Pages[at.page]
 		next := verified[at.page][at.index]
+		next.removed = p.letters[at.index].removed
 		next.hidden = p.letters[at.index].hidden
 		p.letters[at.index] = next
 	}

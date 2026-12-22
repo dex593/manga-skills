@@ -109,8 +109,8 @@ func (v *sheet) progressPanel() {
 								return "Ẩn Chrome"
 							}
 							return "Hiện Chrome"
-						}).Style(control, s.FontSize(12), s.Background(white), s.TextColor(blue)).OnClick(func() { v.setJobChrome(!v.progress.Peek().chromeVisible) })
-						ui.Button("Hủy").Style(control, s.FontSize(12), s.Background(white)).OnClick(v.stopGemini)
+						}).Style(control, s.FontSize(12), s.Background(panel), s.TextColor(blue)).OnClick(func() { v.setJobChrome(!v.progress.Peek().chromeVisible) })
+						ui.Button("Hủy").Style(control, s.FontSize(12), s.Background(panel)).OnClick(v.stopGemini)
 						return
 					}
 					action(closeIcon, "Đóng tiến trình", func() { v.lastWeb = webProgress{}; v.progress.Set(v.lastWeb) })

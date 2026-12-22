@@ -14,19 +14,37 @@ const batchLabel = "Xóa đơn sắc cả danh sách"
 func (a *app) batchControls(c *chapter) {
 	ui.DynamicOn(func() bool { return a.batchPage.Get() > 0 }, func(active bool) {
 		if !active {
-			ui.Button(batchLabel).Label(batchLabel).Tooltip("Xóa chữ trên nền trơn của tất cả ảnh, không gửi Gemini").DimDisabled(false).
-				Style(solid, s.Width(s.Fill), s.Height(36), s.FontSize(13), s.Padding(6)).
-				Disabled(func() bool { v := a.current.Get(); return v == nil || v.busy.Get() }).
-				OnClick(func() { a.current.Peek().removeList(c) })
+			if c.total > 0 {
+				ui.Button(batchLabel).Label(batchLabel).Tooltip("Xóa chữ trên nền trơn của tất cả ảnh, không gửi Gemini").DimDisabled(false).
+					Style(secondary, s.Width(s.Fill), s.Height(30), s.FontSize(12), s.Padding(4), s.Margin(4, 0, 0, 0)).
+					Disabled(a.pageUnavailable).
+					OnClick(a.pageAction(func(v *sheet) { v.removeList(c) }))
+			}
+			export := func(label, tip string, save func(*sheet)) {
+				ui.Button(label).Label(label).Tooltip(tip).
+					Style(secondary, s.Width(s.Fill), s.Height(29), s.FontSize(12), s.Padding(4)).
+					Disabled(a.pageUnavailable).OnClick(a.pageAction(save))
+			}
+			export("Lưu PSD hàng loạt", "Xuất mỗi trang thành một tệp PSD · Ctrl+Alt+S", (*sheet).saveAllPSD)
+			export("Xuất PNG hàng loạt", "Ghép các layer đang hiện, giữ kích thước ảnh gốc", (*sheet).saveAllPNG)
 			return
+		}
+		v := a.current.Peek()
+		label, stop := "Đang xóa", "Hủy xóa danh sách"
+		if v.outputLabel != "" {
+			label, stop = v.outputLabel, "Hủy lưu"
 		}
 		ui.Row().Style(s.Height(36), s.Gap(4)).Children(func() {
 			ui.Text(func() string {
-				return fmt.Sprintf("Đang xóa %d/%d", a.batchPage.Get(), len(c.Pages))
+				return fmt.Sprintf("%s %d/%d", label, a.batchPage.Get(), len(c.Pages))
 			}).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(blue))
 			ui.Spacer()
-			ui.Button("Hủy").Label("Hủy xóa danh sách").Style(control, s.Background(paper)).OnClick(func() {
-				a.current.Peek().endBatch()
+			ui.Button("Hủy").Label(stop).Style(control, s.Background(paper)).OnClick(func() {
+				if v.outputLabel != "" {
+					v.cancel()
+					return
+				}
+				v.endBatch()
 				ui.Current().Toast("Đã hủy · Giữ nguyên tất cả ảnh")
 			})
 		})
@@ -36,12 +54,13 @@ func (a *app) batchControls(c *chapter) {
 func (v *sheet) endBatch() {
 	v.cancel()
 	v.cancel = nil
+	v.outputLabel = ""
 	v.batchPage.Set(0)
 	v.busy.Set(false)
 }
 
 func (v *sheet) removeList(c *chapter) {
-	if v == nil || v.busy.Peek() || v.resizing || v.doc.Peek() != c {
+	if v == nil || v.busy.Peek() || v.resizing || v.drawing() || v.doc.Peek() != c {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,11 +121,9 @@ func (v *sheet) removeList(c *chapter) {
 				c.Pages[i].addLayers(layers)
 			}
 			if current := changes[v.page.index]; len(current) > 0 {
-				for _, layer := range current {
-					layer.apply(v.pic.img)
-				}
-				v.refreshPixels()
+				v.repaintArt(v.pic.img.Rect)
 			} else if total > 0 {
+				c.projectDirty = c.project != ""
 				v.revision.Set(v.revision.Peek() + 1)
 			}
 			v.endBatch()

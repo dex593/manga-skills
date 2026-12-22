@@ -12,6 +12,8 @@ Sáu [Agent Skills](https://agentskills.io/) hướng dẫn AI đọc từng tra
 
 Giải nén ZIP và chạy `OCR-Viewer.exe`. Lệnh `npx skills add` chỉ cài các skill. Ứng dụng chạy riêng và có hai bộ ví dụ để thử.
 
+Bạn có thể mở trực tiếp ảnh, cả thư mục hoặc dự án `.afang`. Nhấn **T** để gõ trên ảnh, **B** để vẽ, **S** để dùng Clone Stamp và **E** để tẩy trên layer đang chọn. Brush và Clone Stamp dùng chung một layer trên mỗi ảnh. Nhấn **Ctrl + S** để lưu dự án hoặc **Ctrl + Shift + S** để lưu thành bản khác. Trong menu **Tệp**, bạn có thể xuất cả chương sang PNG hoặc PSD. Nếu ứng dụng đóng đột ngột, mở lại Viewer không kèm tệp để khôi phục phiên gần nhất.
+
 1. Mở `OCR/chuong_01_regions.json` để xem thứ tự đọc. Kéo hoặc đổi kích thước khung để sửa tọa độ. Khi thả chuột, Viewer ghi vào JSON đang mở.
 2. Xóa chữ nền đơn sắc theo vùng, trang hoặc cả danh sách. Với nền phức tạp, bạn có thể chọn gửi vùng ảnh tới Gemini qua Chrome.
 3. Chọn **Thêm bản dịch** và mở `BAN_DICH/chuong_01_typeset.json`. Nhấp đúp để sửa lời, hoặc chọn nhiều vùng để chỉnh font, cỡ và viền. **Áp dụng** ghi vào tệp dàn chữ. Chọn **Lưu PSD** để xuất trang.

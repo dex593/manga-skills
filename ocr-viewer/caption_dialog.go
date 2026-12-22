@@ -77,6 +77,15 @@ func (v *sheet) openCaption(index int, batch bool) {
 	if v.busy.Peek() || v.batchPage.Peek() != 0 || v.resizing || index < 0 || index >= len(v.letters) {
 		return
 	}
+	if !v.hasLayer(-index - 1) {
+		if !batch {
+			return
+		}
+		index = slices.IndexFunc(v.letters, func(c caption) bool { return !c.removed })
+		if index < 0 {
+			return
+		}
+	}
 	if batch {
 		if !v.marked[index].Peek() {
 			for j, mark := range v.marked {
@@ -94,35 +103,47 @@ func (v *sheet) openCaption(index int, batch bool) {
 }
 
 func searchKey(s string) string {
-	return strings.Map(func(r rune) rune {
+	// Drop Latin accents while preserving voicing marks in Japanese OCR.
+	latin := false
+	folded := strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Mn, r) {
-			return -1
+			if latin {
+				return -1
+			}
+			return r
 		}
+		latin = unicode.Is(unicode.Latin, r)
 		if r == 'đ' || r == 'Đ' {
 			return 'd'
 		}
 		return unicode.ToLower(r)
 	}, norm.NFD.String(s))
+	return norm.NFC.String(folded)
 }
 
-func (v *sheet) fontPicker(selected *ui.Signal[fontPreset], enabled *ui.Signal[bool], problem *ui.Signal[string]) {
+func (v *sheet) fontPicker(selected *ui.Signal[fontPreset], enabled *ui.Signal[bool], problem *ui.Signal[string], fontsFirst bool, picked func()) {
 	search := ui.NewSignal("")
 	system := ui.NewSignal(false)
 	ui.Watch(v.book.Get, func(_, _ *presetBook) { search.Set(""); system.Set(false) })
 	presets := []fontPreset{}
 	seen := map[fontPreset]bool{}
 	for _, p := range v.doc.Peek().Pages {
-		for i := range p.letters {
-			preset := p.letters[i].info.Preset
-			if !seen[preset] {
-				presets = append(presets, preset)
-				seen[preset] = true
+		for _, id := range p.layerIDs() {
+			if t := p.layer(id).text; t != nil && !seen[t.Preset] {
+				presets = append(presets, t.Preset)
+				seen[t.Preset] = true
 			}
 		}
+	}
+	if fontsFirst || (picked == nil && len(presets) == 0 && v.book.Peek() == nil) {
+		system.Set(true)
 	}
 	slices.SortStableFunc(presets, func(a, b fontPreset) int { return cmp.Compare(a.ID, b.ID) })
 	pick := func() {
 		path := filepath.Dir(v.doc.Peek().typesetFile)
+		if c := v.doc.Peek(); c.project != "" {
+			path = filepath.Dir(c.project)
+		}
 		if b := v.book.Peek(); b != nil {
 			path = b.path
 		}
@@ -148,7 +169,7 @@ func (v *sheet) fontPicker(selected *ui.Signal[fontPreset], enabled *ui.Signal[b
 		ui.Spacer()
 		ui.Button("Nạp .tpl").Label("Nạp .tpl").Style(control, s.Background(paper), s.TextColor(blue), s.FontWeight(s.Semibold), s.Padding(6, 12)).OnClick(pick)
 	})
-	ui.TextInput(search).Placeholder("Tìm tên preset hoặc font…").Label("Tìm font").Style(s.Width(s.Fill), s.Height(35))
+	ui.TextInput(search).Placeholder("Tìm tên preset hoặc font…").Label("Tìm font").Style(s.Width(s.Fill), s.Height(30))
 	options := ui.NewMemoFunc(func() []fontPreset {
 		list := presets
 		if system.Get() {
@@ -192,8 +213,15 @@ func (v *sheet) fontPicker(selected *ui.Signal[fontPreset], enabled *ui.Signal[b
 			desc = "Dọc → lấy font · " + p.Font
 			label = fmt.Sprintf("#%d · %s", p.ID, label)
 		}
-		ui.Button("").Label(label).Tooltip(desc+"\n"+p.Name).Style(control, s.Gap(6), s.Height(48), s.Margin(1, 4, 1, 0), s.Padding(4, 7), s.When(current, s.Background(lightBlue), s.TextColor(blue))).
-			OnClick(func() { selected.Set(p); enabled.Set(true); problem.Set("") }).Children(func() {
+		ui.Button("").Label(label).Tooltip(desc+"\n"+p.Name).Style(control, s.Gap(6), s.Height(46), s.Margin(0, 4, 0, 0), s.Padding(4, 7), s.BorderColor(bar), s.BorderWidth(0, 0, 1, 0), s.When(current, s.Background(lightBlue), s.TextColor(blue))).
+			OnClick(func() {
+				selected.Set(p)
+				enabled.Set(true)
+				problem.Set("")
+				if picked != nil {
+					picked()
+				}
+			}).Children(func() {
 			ui.Show(func() bool { return !system.Get() }, func() { ui.Textf("#%d", p.ID).Style(small, s.MinWidth(27)) })
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
 				ui.Text(p.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.SingleLine(true))
@@ -212,7 +240,7 @@ func (v *sheet) fontPicker(selected *ui.Signal[fontPreset], enabled *ui.Signal[b
 			}).Style(s.FontSize(12))
 		})
 	})
-	list.RowHeight(50).Label("Font và preset").Style(s.Grow(1), s.MinHeight(0))
+	list.RowHeight(46).Label("Font và preset").Style(s.Grow(1), s.MinHeight(0))
 	ui.Watch(func() string { return search.Get() + strconv.FormatBool(system.Get()) }, func(_, _ string) { list.ScrollTo(0, s.Start) })
 }
 
@@ -275,19 +303,31 @@ func breakSuggestions(result *captionPreview, target slot, rows *ui.Signal[strin
 	})
 }
 
-func (v *sheet) captionEditor(id int, panel ui.Element) {
+func (v *sheet) captionEditor(id int, dialog ui.Element) {
+	inline := v.typing.Peek()
 	batch := id < 0
 	if batch {
 		id = -id
 	}
 	i := id - 1
 	target := slot{v.page.index, i}
-	original := &v.letters[i].info
 	c := v.doc.Peek()
-	pages := copyPages(c)
+	var pages []*page
+	manual := !batch && i == len(v.letters)
+	if manual {
+		i, target = 0, slot{}
+		pages = []*page{v.textDraft(v.manualID, v.textRect)}
+	} else {
+		pages = copyPages(c)
+	}
+	original := &pages[target.page].letters[i].info
 	text := ui.NewSignal(original.Text)
+	frame := ui.NewSignal(v.textRect)
 	preset := ui.NewSignal(original.Preset)
 	bold, italic, underline := ui.NewSignal(0), ui.NewSignal(0), ui.NewSignal(0)
+	if inline && original.Underline {
+		underline.Set(1)
+	}
 	fontOn, sizeOn, fillOn, strokeOn, wrapOn := ui.NewSignal(!batch), ui.NewSignal(!batch), ui.NewSignal(!batch), ui.NewSignal(!batch), ui.NewSignal(!batch)
 	size, auto := ui.NewSignal(original.SizePT), ui.NewSignal(!original.Fixed)
 	thickness := ui.NewSignal(float64(original.Stroke))
@@ -317,10 +357,16 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 		}
 	}
 	scope := ui.NewSignal(scopes[0])
-	background := ui.NewSignal(false)
+	background := ui.NewSignal(true)
 	problem := ui.NewSignal("")
-	closeEditor := func() { v.editSlot.Set(0) }
-	panel.Style(s.Width(904), s.MaxWidth(904), s.Height(552), s.Padding(16, 20), s.Gap(11), s.Background(white), s.TextColor(ink)).OnFileDrop(func(paths []string) {
+	closeEditor := func() {
+		v.typing.Set(false)
+		v.editSlot.Set(0)
+	}
+	if !inline {
+		dialog.Style(s.Width(904), s.MaxWidth(904), s.Height(552), s.Padding(16, 20), s.Gap(11), s.Background(panel), s.TextColor(ink))
+	}
+	dialog.OnFileDrop(func(paths []string) {
 		if len(paths) == 1 {
 			if err := v.attachPresets(paths[0]); err != nil {
 				problem.Set(err.Error())
@@ -332,6 +378,13 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 	if v.fonts.Peek() == nil {
 		fonts := ui.NewAsync[bool](nil, func(ctx context.Context, _ bool) (*fontLibrary, error) { return listFonts(ctx, systemFontDirs()) })
 		ui.Watch(fonts.Get, func(lib, _ *fontLibrary) { v.fonts.Set(lib) })
+	}
+	if manual && original.Preset.Font == "" {
+		ui.Watch(v.fonts.Get, func(lib, _ *fontLibrary) {
+			if preset.Peek().Font == "" && lib != nil {
+				preset.Set(defaultTextPreset(lib))
+			}
+		})
 	}
 	type input struct {
 		editRequest
@@ -345,6 +398,9 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 	}
 	request := func() editRequest {
 		r := editRequest{group: groups[scope.Get()], setSize: sizeOn.Get(), setWrap: wrapOn.Get(), bold: bold.Get(), italic: italic.Get(), underline: underline.Get()}
+		if inline {
+			r.frame = frame.Get()
+		}
 		if !batch {
 			r.text = text.Get()
 		}
@@ -371,6 +427,7 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 		}
 		return r
 	}
+	initial := ui.Untrack(request)
 	preview := ui.NewAsync(func() input { return input{request(), v.fonts.Get()} }, func(ctx context.Context, q input) (*captionPreview, error) {
 		result := &captionPreview{editRequest: q.editRequest}
 		if q.emptyBatch() {
@@ -384,17 +441,19 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 			result.issue = "Đang đọc font trên máy…"
 			return result, nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(130 * time.Millisecond):
+		if !inline {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(130 * time.Millisecond):
+			}
 		}
 		changes, err := refit(ctx, q.lib, pages, target, q.editRequest)
 		if err != nil {
 			result.issue = err.Error()
 		} else {
 			result.changes = changes
-			if q.group == nil {
+			if q.group == nil && !inline {
 				result.suggest(ctx, q.lib, pages, target)
 			}
 		}
@@ -414,6 +473,15 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 			problem.Set("Trang đã thay đổi. Mở lại vùng cần sửa.")
 			return
 		}
+		if manual {
+			if inline && v.manualID > 0 && result.editRequest == initial {
+				closeEditor()
+				return
+			}
+			v.commitText(result.changes[target])
+			closeEditor()
+			return
+		}
 		if err := c.saveCaptions(result.changes); err != nil {
 			problem.Set(err.Error())
 			return
@@ -424,17 +492,53 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 		}
 		v.problem.Set("")
 		v.refreshPixels()
-		ui.Current().Toast(fmt.Sprintf("Đã ghi đè %s · %d vùng", filepath.Base(c.typesetFile), len(result.changes)))
+		if c.project != "" {
+			ui.Current().Toast(fmt.Sprintf("Đã sửa %d vùng · Ctrl+S để lưu dự án", len(result.changes)))
+		} else {
+			ui.Current().Toast(fmt.Sprintf("Đã ghi đè %s · %d vùng", filepath.Base(c.typesetFile), len(result.changes)))
+		}
 	}
-	ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
-		icon(pencilIcon, 20)
+	step := func(delta int) {
+		auto.Set(false)
+		sizeOn.Set(true)
+		size.Set(min(1024, max(.1, size.Peek()+float64(delta))))
+	}
+	sizeShortcuts(step)
+	textKey := func(k ui.TextKey) bool {
+		if delta := sizeKeys[k.Key]; delta != 0 && k.Mods == ui.Ctrl|ui.Shift {
+			step(delta)
+			return true
+		}
+		return false
+	}
+	ready := func() *captionPreview {
+		r := preview.Get()
+		if r != nil && r.editRequest != request() {
+			return nil
+		}
+		return r
+	}
+	if inline {
+		entry := inlineEntry{
+			frame: frame, text: text, preset: preset, size: size, auto: auto, fill: fill, edge: edge, thickness: thickness,
+			mode: mode, rows: rows, bold: bold, italic: italic, underline: underline, problem: problem,
+			ppi: original.PPI, ready: ready, apply: apply, cancel: closeEditor, textKey: textKey,
+		}
+		v.typeOnImage(&entry)
+		return
+	}
+	ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(0, 0, 8, 0), s.BorderColor(line), s.BorderWidth(0, 0, 1, 0)).Children(func() {
+		icon(typeIcon, 19)
 		title := "Sửa thoại"
+		if manual {
+			title = "Chữ tự do"
+		}
 		if batch {
 			title = "Sửa kiểu chữ hàng loạt"
 		}
-		ui.Text(title).Style(s.FontWeight(s.Bold), s.FontSize(19))
+		ui.Text(title).Style(s.FontWeight(s.Semibold), s.FontSize(16))
 		if !batch {
-			ui.Text("Vùng "+v.boxes[i].id+"  ·  "+v.Image).Style(small, s.MaxWidth(174), s.SingleLine(true))
+			ui.Text("Vùng "+pages[target.page].boxes[i].id+"  ·  "+v.Image).Style(small, s.MaxWidth(174), s.SingleLine(true))
 		}
 		ui.Spacer()
 		emphasisButton("Đậm", bold, batch, func() bool { b, _ := preset.Get().emphasis(); return b })
@@ -458,7 +562,7 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 					ui.Checkbox(wrapOn, "Bo thoại")
 				})
 			} else {
-				ui.TextArea(text).OnSubmit(apply).Label("Lời dịch").Style(s.Width(s.Fill), s.Height(62), s.MinHeight(0), s.FontSize(15), s.Padding(8, 10)).AutoFocus()
+				ui.TextArea(text).OnSubmit(apply).OnTextKey(textKey).Label("Lời dịch").Style(s.Width(s.Fill), s.Height(62), s.MinHeight(0), s.FontSize(15), s.Padding(8, 10)).AutoFocus()
 			}
 			ui.Text(func() string { p := preset.Get(); return p.Name + "  ·  " + p.Font }).Style(small, s.SingleLine(true))
 			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.FontSize(13)).Children(func() {
@@ -482,25 +586,9 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 				ui.SelectNamed(mode, wrapModes, wrapLabel).Label("Kiểu bo thoại").Style(s.Width(168), s.Height(32)).OnChange(func() { wrapOn.Set(true) })
 				ui.Spacer()
 				ui.Text("Số dòng")
-				opts := []string{"0"}
-				for n := 1; n <= 32; n++ {
-					opts = append(opts, strconv.Itoa(n))
-				}
-				ui.SelectNamed(rows, opts, func(n string) string {
-					if n == "0" {
-						return "Tự chọn"
-					}
-					return n
-				}).Label("Số dòng").Style(s.MinWidth(108), s.Width(108), s.Height(32)).OnChange(func() { wrapOn.Set(true) })
+				lineCountPicker(rows, func() { wrapOn.Set(true) })
 			})
 			large := ui.NewSignal(false)
-			ready := func() *captionPreview {
-				r := preview.Get()
-				if r != nil && r.editRequest != request() {
-					return nil
-				}
-				return r
-			}
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 				ui.Text("Xem trước").Style(titleStyle)
 				if batch {
@@ -529,7 +617,7 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 					ui.DynamicOn(background.Get, func(on bool) {
 						v.batchGallery(pages, result, on, false)
 						ui.Dialog(large, func(box ui.Element) {
-							box.Style(s.Width(880), s.MaxWidth(880), s.Height(536), s.Padding(16), s.Gap(12), s.Background(white))
+							box.Style(s.Width(880), s.MaxWidth(880), s.Height(536), s.Padding(16), s.Gap(12), s.Background(panel))
 							ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
 								ui.Textf("Xem trước · %d vùng", max(len(result.group.slots), len(result.changes))).Style(titleStyle)
 								if result.changes == nil {
@@ -556,7 +644,7 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 					if result != nil {
 						issue = result.issue
 					}
-					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(paper), s.Radius(8), s.Padding(14)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Background(paper), s.Radius(2), s.Padding(14)).Children(func() {
 						ui.Text(issue).Style(s.TextColor(muted), s.FontSize(14), s.MaxLines(5))
 					})
 					return
@@ -577,7 +665,7 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 				ui.Text(detail).Style(small, s.SingleLine(true))
 			})
 		})
-		ui.Column().Style(s.Width(345), s.Gap(8), s.Padding(0, 0, 0, 16), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line)).Children(func() { v.fontPicker(preset, fontOn, problem) })
+		ui.Column().Style(s.Width(345), s.Gap(8), s.Padding(0, 0, 0, 16), s.BorderWidth(0, 0, 0, 1), s.BorderColor(line)).Children(func() { v.fontPicker(preset, fontOn, problem, false, nil) })
 	})
 	ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Padding(11, 0, 0, 0), s.BorderWidth(1, 0, 0, 0), s.BorderColor(line)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
@@ -585,8 +673,11 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 				if msg := problem.Get(); msg != "" {
 					return msg
 				}
+				if manual || c.project != "" {
+					return "Áp dụng vào dự án · Ctrl+S để lưu"
+				}
 				return "Ghi đè " + filepath.Base(c.typesetFile)
-			}).Style(small, s.MaxLines(2), s.When(func() bool { return problem.Get() != "" }, s.TextColor(orange))).Tooltip(c.typesetFile)
+			}).Style(small, s.MaxLines(2), s.When(func() bool { return problem.Get() != "" }, s.TextColor(orange))).Tooltip(cmp.Or(c.project, c.typesetFile))
 			ui.Text(func() string {
 				if result := preview.Get(); result == nil || result.editRequest != request() {
 					return "Đang căn chữ…"
@@ -597,8 +688,8 @@ func (v *sheet) captionEditor(id int, panel ui.Element) {
 				return "Ctrl + Enter để áp dụng"
 			}).Style(small)
 		})
-		ui.Button("Hủy").Label("Hủy sửa thoại").Style(control, s.Height(36), s.Width(73), s.Background(paper)).OnClick(closeEditor)
-		ui.Button("Áp dụng").Label("Áp dụng").Style(solid, s.Height(36), s.Width(112)).Disabled(func() bool {
+		ui.Button("Hủy").Label("Hủy sửa thoại").Style(control, s.Height(32), s.Width(80), s.Radius(16), s.Background(field)).OnClick(closeEditor)
+		ui.Button("Áp dụng").Label("Áp dụng").Style(solid, s.Height(32), s.Width(112), s.Radius(16)).Disabled(func() bool {
 			result := preview.Get()
 			return result == nil || result.changes == nil || result.editRequest != request()
 		}).OnClick(apply)
@@ -616,7 +707,8 @@ func captionProof(layer *caption, source *image.NRGBA, onImage, compact bool) {
 		box = box.Intersect(source.Rect)
 	}
 	if onImage {
-		box = box.Inset(-min(32, min(box.Dx(), box.Dy())/4)).Intersect(source.Rect)
+		margin := min(150, max(32, min(box.Dx(), box.Dy())*2/3))
+		box = box.Inset(-margin).Intersect(source.Rect)
 	}
 	pic := image.NewRGBA(box.Sub(box.Min))
 	bg := image.White
@@ -633,7 +725,7 @@ func captionProof(layer *caption, source *image.NRGBA, onImage, compact bool) {
 	}
 	draw.Draw(pic, layer.pixels.Rect.Sub(box.Min), layer.pixels, layer.pixels.Rect.Min, draw.Over)
 	bitmap := ui.NewBitmap(pic)
-	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Background(paper), s.Radius(8)).Draw(func(p *ui.Painter, r ui.Rect) {
+	ui.Box().Style(s.Grow(1), s.MinHeight(0), s.MinWidth(0), s.Background(paper), s.Radius(2)).Draw(func(p *ui.Painter, r ui.Rect) {
 		pad := float32(18)
 		if compact {
 			pad = 8

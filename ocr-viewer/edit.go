@@ -131,7 +131,14 @@ func absInt(v int) int {
 	return v
 }
 
-func writeAtomic(path string, data []byte) (err error) {
+func writeAtomic(path string, data []byte) error {
+	return writeOutput(path, true, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
+}
+
+func writeOutput(path string, replace bool, write func(*os.File) error) (err error) {
 	// Keep creation, replacement and failure cleanup in the selected directory.
 	dir, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
@@ -154,9 +161,22 @@ func writeAtomic(path string, data []byte) (err error) {
 			}
 		}
 	}()
-	_, writeErr := tmp.Write(data)
+	writeErr := write(tmp)
+	if writeErr == nil {
+		writeErr = tmp.Sync()
+	}
 	if err = errors.Join(writeErr, tmp.Close()); err != nil {
 		return fmt.Errorf("ghi file tạm: %w", err)
+	}
+	if !replace {
+		// Publishing a complete file with Link cannot overwrite an existing export.
+		if err = dir.Link(tmpName, filepath.Base(path)); err != nil {
+			return fmt.Errorf("tạo tệp đích: %w", err)
+		}
+		if err = dir.Remove(tmpName); err != nil {
+			return fmt.Errorf("dọn tệp tạm: %w", err)
+		}
+		return nil
 	}
 	if err = dir.Rename(tmpName, filepath.Base(path)); err != nil {
 		return fmt.Errorf("thay tệp đích: %w", err)
@@ -189,6 +209,7 @@ func saveChapter(c *chapter) error {
 		return err
 	}
 	c.jsonHash = sha256.Sum256(data)
+	c.projectDirty = c.project != ""
 	return nil
 }
 
@@ -236,26 +257,36 @@ func imageDigest(path string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
-func readStandaloneImage(path string) (*chapter, error) {
-	f, err := os.Open(path) //nolint:gosec // path comes from the local PSD/image selected by the user.
+func readImagePage(dir, name string) (*page, error) {
+	f, err := os.OpenInRoot(dir, name)
 	if err != nil {
-		return nil, fmt.Errorf("mở ảnh/PSD: %w", err)
+		return nil, fmt.Errorf("mở %s: %w", name, err)
 	}
-	cfg, _, decodeErr := image.DecodeConfig(f)
-	closeErr := f.Close()
-	if err = errors.Join(decodeErr, closeErr); err != nil {
-		return nil, fmt.Errorf("đọc kích thước ảnh/PSD: %w", err)
+	// Hash the header and the rest of the file in one pass, without decoding pixels.
+	src := &io.LimitedReader{R: f, N: 160<<20 + 1}
+	hash := sha256.New()
+	cfg, _, readErr := image.DecodeConfig(io.TeeReader(src, hash))
+	if readErr == nil {
+		_, readErr = io.Copy(hash, src)
 	}
-	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxPixels/cfg.Height {
-		return nil, errors.New("ảnh/PSD vượt giới hạn kích thước")
+	if err = errors.Join(readErr, f.Close()); err != nil {
+		return nil, fmt.Errorf("đọc %s: %w", name, err)
 	}
-	digest, err := imageDigest(path)
+	if src.N == 0 || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxPixels/cfg.Height {
+		return nil, fmt.Errorf("%s vượt giới hạn 160 MB hoặc 100 triệu pixel", name)
+	}
+	id := strings.TrimSuffix(name, filepath.Ext(name))
+	if id == "" {
+		return nil, fmt.Errorf("tên ảnh không hợp lệ: %s", name)
+	}
+	return &page{Page: id, Image: name, SHA256: fmt.Sprintf("%x", hash.Sum(nil)), Width: cfg.Width, Height: cfg.Height}, nil
+}
+
+func readStandaloneImage(path string) (*chapter, error) {
+	dir := filepath.Dir(path)
+	p, err := readImagePage(dir, filepath.Base(path))
 	if err != nil {
 		return nil, err
 	}
-	name := filepath.Base(path)
-	pageID := strings.TrimSuffix(name, filepath.Ext(name))
-	c := &chapter{Version: 1, Chapter: pageID, Coordinates: "original_px_xyxy_half_open", file: path, dir: filepath.Dir(path), Units: []ocrUnit{}}
-	c.Pages = []*page{{Page: pageID, Image: name, SHA256: digest, Width: cfg.Width, Height: cfg.Height, index: 0}}
-	return c, nil
+	return &chapter{Version: 1, Chapter: p.Page, Coordinates: "original_px_xyxy_half_open", file: path, dir: dir, Units: []ocrUnit{}, Pages: []*page{p}}, nil
 }

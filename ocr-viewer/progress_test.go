@@ -72,4 +72,14 @@ func TestNativeProgressLifecycle(t *testing.T) {
 	if err := tt.Click("Đóng tiến trình"); err != nil || tt.HasText("artist@example.com") {
 		t.Fatal("progress not dismissed", err, tt.Texts())
 	}
+	if err := tt.Click("Chạy thử"); err != nil {
+		t.Fatal(err)
+	}
+	waitText(t, tt, "Gemini đang xóa chữ…")
+	v.finishWeb("")
+	report(webUpdate{status: "late success"})
+	tt.Frame()
+	if v.cancel != nil || v.busy.Peek() || v.lastWeb != (webProgress{}) || v.progress.Peek() != (webProgress{}) || tt.HasText("Hiện Chrome") || tt.HasText("late success") {
+		t.Fatal("completed job still active", tt.Texts())
+	}
 }

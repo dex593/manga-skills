@@ -28,17 +28,24 @@ const maxPixels = 100_000_000
 
 // Keep exported fields in skill order to verify older Viewer coordinate edits.
 type chapter struct {
-	Version     int       `json:"version"`
-	Chapter     string    `json:"chapter"`
-	Coordinates string    `json:"coordinates"`
-	OCRSHA      string    `json:"ocr_sha256,omitempty"`
-	Pages       []*page   `json:"pages"`
-	Units       []ocrUnit `json:"units"`
-	file, dir   string
-	typesetFile string
-	layoutHash  [sha256.Size]byte
-	total       int
-	jsonHash    [sha256.Size]byte
+	Version          int       `json:"version"`
+	Chapter          string    `json:"chapter"`
+	Coordinates      string    `json:"coordinates"`
+	OCRSHA           string    `json:"ocr_sha256,omitempty"`
+	Pages            []*page   `json:"pages"`
+	Units            []ocrUnit `json:"units"`
+	file, dir        string
+	folder           bool
+	project, workDir string
+	journalBlobs     map[string]bool
+	projectDirty     bool
+	projectModified  int64
+	lock             *os.File
+	resume           *projectState
+	typesetFile      string
+	layoutHash       [sha256.Size]byte
+	total            int
+	jsonHash         [sha256.Size]byte
 }
 
 type ocrUnit struct {
@@ -62,6 +69,8 @@ type page struct {
 	index            int
 	boxes            []region
 	edits            []patch
+	order            []int
+	layerHistory     []layerUndo
 	letters          []caption
 	hideTranslations bool
 	typeDirty        bool
@@ -90,8 +99,17 @@ func readChapter(path string) (*chapter, error) {
 	if len(data) > 64<<20 {
 		return nil, errors.New("tệp JSON lớn hơn 64 MB")
 	}
-	c := &chapter{file: path, jsonHash: sha256.Sum256(data)}
-	if err = json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), c); err != nil {
+	c, err := parseChapter(path, data)
+	if err != nil {
+		return nil, err
+	}
+	c.jsonHash = sha256.Sum256(data)
+	return c, nil
+}
+
+func parseChapter(path string, data []byte) (*chapter, error) {
+	c := &chapter{file: path}
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), c); err != nil {
 		return nil, fmt.Errorf("đọc cấu trúc JSON: %w", err)
 	}
 	if c.Version != 1 || c.Coordinates != "original_px_xyxy_half_open" || c.Chapter == "" || len(c.Pages) == 0 || c.Units == nil {
@@ -99,15 +117,23 @@ func readChapter(path string) (*chapter, error) {
 	}
 	pages := make(map[string]*page)
 	for i, p := range c.Pages {
-		if p == nil || p.Page == "" || !filepath.IsLocal(p.Image) || strings.ContainsAny(p.Image, `/\:`) || strings.TrimSuffix(p.Image, filepath.Ext(p.Image)) != p.Page || pages[p.Page] != nil {
+		if p == nil || p.Page == "" || !filepath.IsLocal(p.Image) || strings.ContainsAny(p.Image, `/\:`) || strings.TrimSuffix(p.Image, filepath.Ext(p.Image)) != p.Page {
 			return nil, fmt.Errorf("tên ảnh không hợp lệ hoặc trùng ở trang %d", i+1)
+		}
+		// A folder can contain 01.png and 01.psd. Only OCR units need unique stems.
+		key := p.Page
+		if len(c.Units) == 0 {
+			key = p.Image
+		}
+		if pages[key] != nil {
+			return nil, fmt.Errorf("trùng tên ảnh ở trang %d", i+1)
 		}
 		digest, e := hex.DecodeString(p.SHA256)
 		if e != nil || len(digest) != sha256.Size || p.Width < 1 || p.Height < 1 || p.Width > maxPixels/p.Height {
 			return nil, fmt.Errorf("kích thước hoặc SHA-256 không hợp lệ ở %s", p.Image)
 		}
 		p.index = i
-		pages[p.Page] = p
+		pages[key] = p
 	}
 	lines := make(map[string]int)
 	type location struct {

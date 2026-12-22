@@ -533,6 +533,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 TypeR Studio (ScanR) - reference algorithms for text masking and plain background removal
 https://github.com/ScanR/TypeR-Studio/blob/9ce1cdeb351b0f74edf80c86543280cfdbd669cd/web/textmask.js
 
+TypeR Studio (ScanR) - references for selection, redraw, clone sampling, layer nudging,
+on-canvas caret placement and text selection,
+and speech bubble detection (gap recovery, distance maps, opening and neck detection)
+https://github.com/ScanR/TypeR-Studio/blob/5d910d86093179ef400f3b8f20a1ee51bb531476/web/app.js
+https://github.com/ScanR/TypeR-Studio/blob/5d910d86093179ef400f3b8f20a1ee51bb531476/web/photoshop.js
+
 TypeR Studio and TextShapeR (ScanR) - references for line balancing and text silhouettes
 https://github.com/ScanR/TypeR-Studio/blob/5d910d86093179ef400f3b8f20a1ee51bb531476/web/breaks.js
 https://github.com/ScanR/TypeR/blob/c27dc837a7436a83a278182ec94c6f8a87480af2/app_src/textShapeR.js

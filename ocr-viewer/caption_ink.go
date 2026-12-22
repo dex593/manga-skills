@@ -250,7 +250,7 @@ func (f *inkFace) walk(line string, visit func(sfnt.Segments, float64)) float64 
 			pen += f.tracking + f.kern[[2]rune{prev, c}]
 		}
 		g := f.glyphs[c]
-		if visit != nil && len(g.outline) > 0 {
+		if visit != nil {
 			visit(g.outline, pen)
 		}
 		pen += g.advance
@@ -267,6 +267,9 @@ func (f *inkFace) renderLine(text string, t *typeItem) (*image.Alpha, error) {
 	}
 	var rect image.Rectangle
 	f.walk(text, func(path sfnt.Segments, x float64) {
+		if len(path) == 0 {
+			return
+		}
 		b := path.Bounds()
 		x0, y1 := point(fixed.Point26_6{X: b.Min.X, Y: b.Max.Y}, x)
 		x1, y0 := point(fixed.Point26_6{X: b.Max.X, Y: b.Min.Y}, x)

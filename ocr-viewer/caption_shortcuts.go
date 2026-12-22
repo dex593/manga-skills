@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
 	"slices"
 
 	"github.com/egoist/mygo/ui"
@@ -31,8 +32,9 @@ func (v *sheet) hitRegion(pt ui.Point, labels bool) int {
 }
 
 func (v *sheet) selectRegion(i int, reveal, add bool) {
-	if add && len(v.letters) > 0 {
-		if v.anchor != 0 && v.anchor != i+1 {
+	v.activeLayer.Set(0)
+	if add && v.hasLayer(-i-1) {
+		if v.anchor != 0 && v.anchor != i+1 && v.hasLayer(-v.anchor) {
 			v.marked[v.anchor-1].Set(true)
 		}
 		v.anchor = 0
@@ -55,7 +57,7 @@ func (v *sheet) selectArea() {
 	v.anchor = 0
 	first := -1
 	for i := range v.letters {
-		if overlap(area, t.box(v.displayRect(i))) {
+		if !v.letters[i].removed && overlap(area, t.box(v.displayRect(i))) {
 			v.marked[i].Set(true)
 			if first < 0 {
 				first = i
@@ -63,6 +65,7 @@ func (v *sheet) selectArea() {
 		}
 	}
 	if first >= 0 {
+		v.activeLayer.Set(0)
 		v.choose(first, false)
 	}
 }
@@ -78,21 +81,45 @@ func (v *sheet) toggleTranslations() {
 	v.refreshPixels()
 }
 
+var sizeKeys = map[ui.Key]int{
+	ui.KeyLeft: -1, ui.KeyDown: -1, ui.KeyComma: -1,
+	ui.KeyRight: 1, ui.KeyUp: 1, ui.KeyPeriod: 1,
+}
+
+func sizeShortcuts(step func(int)) {
+	for key, delta := range sizeKeys {
+		ui.Shortcut(ui.Ctrl|ui.Shift, key, func() { step(delta) })
+	}
+}
+
 func (v *sheet) stepSize(step int) {
-	if len(v.letters) == 0 || v.editSlot.Peek() != 0 || v.resizing || v.selecting || v.batchPage.Peek() != 0 {
+	if v.editSlot.Peek() != 0 || v.resizing || v.selecting || v.drawing() || v.batchPage.Peek() != 0 {
 		return
 	}
-	if v.hideTranslations {
+	active := v.activeLayer.Peek()
+	group := &captionGroup{}
+	switch {
+	case active > 0:
+		if !v.hasLayer(active) || v.layer(active).text == nil {
+			return
+		}
+		group.slots = []slot{{v.page.index, -active}}
+	case v.hideTranslations:
 		ui.Current().Toast("Bật lại bản dịch để chỉnh cỡ chữ")
 		return
-	}
-	group := &captionGroup{}
-	for i, mark := range v.marked {
-		if mark.Peek() {
-			group.slots = append(group.slots, slot{v.page.index, i})
+	case active < 0 && v.stackOpen.Peek() && v.hasLayer(active):
+		group.slots = []slot{{v.page.index, -active - 1}}
+	default:
+		for i, mark := range v.marked {
+			if mark.Peek() && v.hasLayer(-i-1) {
+				group.slots = append(group.slots, slot{v.page.index, i})
+			}
 		}
 	}
 	if len(group.slots) == 0 {
+		if !v.hasLayer(-v.selected.Peek() - 1) {
+			return
+		}
 		group.slots = []slot{{v.page.index, v.selected.Peek()}}
 	}
 	if v.busy.Peek() {
@@ -101,18 +128,34 @@ func (v *sheet) stepSize(step int) {
 		}
 		return
 	}
+	v.beginTextResize(group, step, image.Rectangle{})
+}
+
+func (v *sheet) beginTextResize(group *captionGroup, step int, frame image.Rectangle) {
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancel, v.sizeGroup = cancel, group
 	v.busy.Set(true)
 	v.problem.Set("")
-	v.resizeLetters(ctx, group, step)
+	v.resizeLetters(ctx, group, step, frame)
 }
 
 // Resolve fonts on demand, including the first shortcut before opening F2.
 // Repeated keys accumulate for the same selection while its preview is fitting.
-func (v *sheet) resizeLetters(ctx context.Context, group *captionGroup, step int) {
+func (v *sheet) resizeLetters(ctx context.Context, group *captionGroup, step int, frame image.Rectangle) {
 	host, c := ui.Current(), v.doc.Peek()
-	lib, pages := v.fonts.Peek(), copyPages(c)
+	lib := v.fonts.Peek()
+	var pages []*page
+	req := editRequest{group: group, setSize: true, stepPT: step, frame: frame}
+	manual := -group.slots[0].index
+	if manual > 0 {
+		pages = []*page{v.textDraft(manual, image.Rectangle{})}
+		req.group = &captionGroup{slots: []slot{{}}}
+		if t := pages[0].letters[0].info; !frame.Empty() && t.Fixed {
+			req.sizePT = t.SizePT
+		}
+	} else {
+		pages = copyPages(c)
+	}
 	if lib == nil {
 		host.Toast("Đang đọc font trên máy…")
 	}
@@ -123,7 +166,7 @@ func (v *sheet) resizeLetters(ctx context.Context, group *captionGroup, step int
 		}
 		var changes captionChanges
 		if err == nil {
-			changes, err = refit(ctx, lib, pages, group.slots[0], editRequest{group: group, setSize: true, stepPT: step})
+			changes, err = refit(ctx, lib, pages, req.group.slots[0], req)
 		}
 		host.Post(func() {
 			if ctx.Err() != nil || v.current.Peek() != v || v.doc.Peek() != c {
@@ -134,21 +177,27 @@ func (v *sheet) resizeLetters(ctx context.Context, group *captionGroup, step int
 			if lib != nil {
 				v.fonts.Set(lib)
 			}
-			if err == nil {
+			if err == nil && manual > 0 {
+				v.updateFreeText(manual, changes[slot{}])
+			} else if err == nil {
 				err = c.saveCaptions(changes)
-			}
-			if err == nil {
-				v.refreshPixels()
-				if next != 0 {
-					v.resizeLetters(ctx, group, next)
-					return
+				if err == nil {
+					v.refreshPixels()
 				}
+			}
+			if err == nil && next != 0 {
+				v.resizeLetters(ctx, group, next, image.Rectangle{})
+				return
 			}
 			v.cancel()
 			v.cancel, v.sizeGroup = nil, nil
 			v.busy.Set(false)
 			if err != nil {
-				v.problem.Set("Không đổi cỡ chữ: " + err.Error())
+				if !frame.Empty() {
+					v.problem.Set("Không đổi được khung chữ: " + err.Error())
+				} else {
+					v.problem.Set("Không đổi cỡ chữ: " + err.Error())
+				}
 				return
 			}
 			note := ""
@@ -158,10 +207,13 @@ func (v *sheet) resizeLetters(ctx context.Context, group *captionGroup, step int
 					break
 				}
 			}
-			if len(group.slots) == 1 {
+			switch {
+			case manual > 0:
+				host.Toast(fmt.Sprintf("Chữ tự do · %g pt", changes[slot{}].info.SizePT) + note)
+			case len(group.slots) == 1:
 				t := changes[group.slots[0]].info
 				host.Toast(fmt.Sprintf("Vùng %s · %g pt", v.boxes[group.slots[0].index].id, t.SizePT) + note)
-			} else {
+			default:
 				host.Toast(fmt.Sprintf("Đã căn lại %d vùng · %+d pt", len(group.slots), step) + note)
 			}
 		})

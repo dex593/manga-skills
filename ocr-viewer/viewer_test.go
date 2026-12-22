@@ -203,7 +203,7 @@ func TestNativeView(t *testing.T) {
 		t.Fatal("wheel did not zoom")
 	}
 	tt.ClickCount(pt, 2)
-	tt.Key(0, ui.KeyB)
+	tt.Key(ui.Cmd, ui.KeyH)
 	tt.Key(0, ui.KeyN)
 	if a.frames.Peek() || a.numbers.Peek() {
 		t.Fatal("overlay toggles")

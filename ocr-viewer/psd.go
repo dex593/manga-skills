@@ -6,14 +6,22 @@ import (
 	"image"
 )
 
-// PSD v1, RGB/8. Type layers retain their cached pixels for non-text readers.
 func writePSD(path string, src image.Image, edits ...patch) error {
+	data, err := encodePSD(src, edits)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, data)
+}
+
+// PSD v1, RGB/8. Type layers retain their cached pixels for non-text readers.
+func encodePSD(src image.Image, edits []patch) ([]byte, error) {
 	b := src.Bounds()
 	if b.Empty() || b.Dx() > 30000 || b.Dy() > 30000 || b.Dx() > maxPixels/b.Dy() || len(edits) >= 8000 {
-		return errors.New("vượt giới hạn kích thước hoặc số layer của PSD")
+		return nil, errors.New("vượt giới hạn kích thước hoặc số layer của PSD")
 	}
 	if b.Min != (image.Point{}) {
-		return errors.New("gốc ảnh PSD phải là (0,0)")
+		return nil, errors.New("gốc ảnh PSD phải là (0,0)")
 	}
 	// Keep the result within the viewer's file limit, including the merged image.
 	size := int64(64) + int64(b.Dx()*b.Dy())*7 + 128
@@ -23,29 +31,29 @@ func writePSD(path string, src image.Image, edits ...patch) error {
 	for i, e := range edits {
 		r := e.pixels.Bounds()
 		if r.Empty() || !r.In(b) || len(e.name) > 63 {
-			return errors.New("layer PSD không hợp lệ")
+			return nil, errors.New("layer PSD không hợp lệ")
 		}
 		size += int64(r.Dx()*r.Dy())*4 + 160
 		if e.text != nil {
 			if e.text.PPI < 1 || e.text.PPI > 2400 || (ppi != 0 && ppi != e.text.PPI) {
-				return errors.New("các lớp chữ phải có cùng độ phân giải trang")
+				return nil, errors.New("các lớp chữ phải có cùng độ phân giải trang")
 			}
 			ppi = e.text.PPI
 			data, err := text.typeToolData(e.text, r)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			typeData[i+1] = data
 			size += int64(len(data)) + 16
 			if size+int64(len(text.models)) > 160<<20 {
-				return errors.New("PSD kèm chữ vượt giới hạn mở lại 160 MiB")
+				return nil, errors.New("PSD kèm chữ vượt giới hạn mở lại 160 MiB")
 			}
 		}
 	}
 	document := text.encode()
 	size += int64(len(document)) + 16
 	if size > 160<<20 {
-		return errors.New("PSD chưa nén vượt giới hạn mở lại 160 MiB")
+		return nil, errors.New("PSD chưa nén vượt giới hạn mở lại 160 MiB")
 	}
 	img := imageNRGBA(src)
 	layers := append([]patch{{name: "Original", pixels: img}}, edits...)
@@ -156,5 +164,5 @@ func writePSD(path string, src image.Image, edits ...patch) error {
 	for ch := range 3 {
 		plane(img, ch)
 	}
-	return writeAtomic(path, out)
+	return out, nil
 }

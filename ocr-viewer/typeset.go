@@ -85,7 +85,9 @@ type typeItem struct {
 
 type caption struct {
 	patch
-	info typeItem
+	removed  bool
+	info     typeItem
+	outlines *inkFace // Kept only for the live text preview.
 }
 
 // OCR rectangles describe cleanup on the source image, not obstacles for type.
@@ -343,7 +345,7 @@ func (c *chapter) parseTypeset(path string, raw []byte) ([][]caption, error) {
 
 func (v *sheet) pickTypeset() {
 	c := v.doc.Peek()
-	dir := filepath.Dir(c.file)
+	dir := filepath.Dir(c.documentPath())
 	if strings.EqualFold(filepath.Base(dir), "OCR") {
 		dir = filepath.Join(filepath.Dir(dir), "BAN_DICH")
 	}
@@ -359,19 +361,44 @@ func (v *sheet) pickTypeset() {
 }
 
 func (v *sheet) loadTypeset(path string) {
-	if v.busy.Peek() || v.resizing {
+	if v.busy.Peek() || v.resizing || v.drawing() {
 		v.problem.Set("Chờ thao tác hiện tại hoàn tất rồi thêm bản dịch.")
 		return
 	}
 	c := v.doc.Peek()
-	letters, err := c.readTypeset(path)
+	raw, err := readLocal(path)
 	if err != nil {
 		v.problem.Set(err.Error())
 		return
 	}
+	letters, err := c.parseTypeset(path, raw)
+	if err != nil {
+		v.problem.Set(err.Error())
+		return
+	}
+	if c.project != "" {
+		path = filepath.Join(c.workDir, "project_typeset.json")
+		if err = writeAtomic(path, raw); err != nil {
+			v.problem.Set(err.Error())
+			return
+		}
+	}
+	c.layoutHash = sha256.Sum256(raw)
 	adjusted := 0
 	for i, p := range c.Pages {
 		p.letters = letters[i]
+		if len(p.letters) > 0 {
+			ppi := p.letters[0].info.PPI
+			for j, e := range p.edits {
+				if e.text != nil && e.text.PPI != ppi {
+					adjustedText := *e.text
+					adjustedText.PPI, adjustedText.SizePT = ppi, e.text.SizePX*72/ppi
+					p.edits[j].text = &adjustedText
+				}
+			}
+		}
+		p.syncOrder()
+		p.layerHistory = nil
 		p.hideTranslations = false
 		p.typeDirty = false
 		for j, b := range p.boxes {
@@ -382,6 +409,7 @@ func (v *sheet) loadTypeset(path string) {
 	}
 	c.typesetFile = path
 	v.clearMarks()
+	v.activeLayer.Set(0)
 	v.problem.Set("")
 	v.refreshPixels()
 	if adjusted > 0 {
@@ -392,22 +420,25 @@ func (v *sheet) loadTypeset(path string) {
 }
 
 func (v *sheet) removeTypeset() {
-	if v.busy.Peek() || v.resizing {
+	if v.busy.Peek() || v.resizing || v.drawing() {
 		return
 	}
 	c := v.doc.Peek()
 	for _, p := range c.Pages {
 		p.letters = nil
+		p.syncOrder()
+		p.layerHistory = nil
 		p.hideTranslations = false
 		p.typeDirty = false
 	}
 	c.typesetFile = ""
 	v.clearMarks()
+	v.activeLayer.Set(0)
 	v.refreshPixels()
 }
 
 func (p *page) showsCaption(i int) bool {
-	return !p.hideTranslations && len(p.letters) > 0 && !p.letters[i].hidden
+	return !p.hideTranslations && p.hasLayer(-i-1) && !p.letters[i].hidden
 }
 
 func (p *page) displayRect(i int) image.Rectangle {
@@ -415,14 +446,4 @@ func (p *page) displayRect(i int) image.Rectangle {
 		return p.letters[i].pixels.Rect
 	}
 	return p.boxes[i].rect
-}
-
-func (p *page) psdLayers() []patch {
-	layers := slices.Clone(p.edits)
-	for i := range p.letters {
-		layer := p.letters[i].patch
-		layer.text = &p.letters[i].info
-		layers = append(layers, layer)
-	}
-	return layers
 }

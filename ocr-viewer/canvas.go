@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"image/draw"
 	"math"
 
 	s "github.com/egoist/mygo/style"
@@ -17,8 +16,9 @@ type tile struct {
 	bitmap *ui.Bitmap
 }
 type picture struct {
-	tiles []tile
-	img   *image.NRGBA
+	original image.Image
+	tiles    []tile
+	img      *image.NRGBA
 }
 
 func (pic *picture) rebuild(page *page) {
@@ -28,29 +28,28 @@ func (pic *picture) rebuild(page *page) {
 	for y := 0; y < height; y += side {
 		for x := 0; x < width; x += side {
 			rect := image.Rect(x, y, min(width, x+side), min(height, y+side))
-			dst := image.NewRGBA(rect.Sub(rect.Min))
-			draw.Draw(dst, dst.Bounds(), pic.img, rect.Min, draw.Src)
-			// Translations are display layers, never input for local cleanup or Gemini.
-			page.paintLetters(dst, rect, -1)
-			tiles = append(tiles, tile{rect, ui.NewBitmap(dst).Pixelated()})
+			tiles = append(tiles, tile{src: rect})
 		}
 	}
 	pic.tiles = tiles
+	pic.repaint(page, image.Rect(0, 0, page.Width, page.Height))
 }
 
-func (p *page) paintLetters(dst *image.RGBA, rect image.Rectangle, skip int) {
-	for i := range p.letters {
-		if i == skip || !p.showsCaption(i) {
+func (pic *picture) repaint(page *page, area image.Rectangle) {
+	for i, tile := range pic.tiles {
+		if !tile.src.Overlaps(area) {
 			continue
 		}
-		src := p.letters[i].pixels
-		if part := rect.Intersect(src.Rect); !part.Empty() {
-			draw.Draw(dst, part.Sub(rect.Min), src, part.Min, draw.Over)
-		}
+		dst := image.NewRGBA(tile.src.Sub(tile.src.Min))
+		page.render(dst, pic.original, tile.src, 0, true)
+		pic.tiles[i].bitmap = ui.NewBitmap(dst).Pixelated()
 	}
 }
 
 func loadPicture(ctx context.Context, p *page, dir string) (*picture, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	img, err := p.decode(dir)
 	if err != nil {
 		return nil, err
@@ -58,16 +57,18 @@ func loadPicture(ctx context.Context, p *page, dir string) (*picture, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	pic := picture{img: p.composite(img)}
+	pic := picture{original: img, img: p.composite(img)}
+	if stopErr := ctx.Err(); stopErr != nil {
+		return nil, stopErr
+	}
 	pic.rebuild(p)
 	return &pic, nil
 }
 
 func (p *page) composite(src image.Image) *image.NRGBA {
-	img := imageNRGBA(src)
-	for _, change := range p.edits {
-		change.apply(img)
-	}
+	// The cleanup tools and Gemini must never sample editable text.
+	img := image.NewNRGBA(image.Rect(0, 0, p.Width, p.Height))
+	p.render(img, src, img.Rect, 0, false)
 	return img
 }
 
@@ -123,6 +124,7 @@ func (pic *picture) draw(p *ui.Painter, r ui.Rect, t projection) {
 }
 
 type sheet struct {
+	artState
 	*app
 	*page
 	pic                *picture
@@ -143,7 +145,9 @@ type sheet struct {
 	dragBase, dragType *ui.Bitmap
 	revision           *ui.Signal[int]
 	busy               *ui.Signal[bool]
+	outputLabel        string
 	editSlot           *ui.Signal[int]
+	findOpen           *ui.Signal[bool]
 	marked             []*ui.Signal[bool]
 	anchor             int
 	selecting          bool
@@ -172,7 +176,7 @@ func newSheet(a *app, p *page, pic *picture) *sheet {
 	for i := range marked {
 		marked[i] = ui.NewSignal(false)
 	}
-	return &sheet{app: a, page: p, pic: pic, selected: ui.NewSignal(0), editSlot: ui.NewSignal(0), marked: marked, cam: ui.NewSignal(m), position: ui.NewSignal(""), rows: make([]ui.Element, len(p.boxes)), labels: make([]ui.Rect, len(p.boxes)), classes: make(map[int]regionClass), revision: ui.NewSignal(0), busy: ui.NewSignal(false), progress: ui.NewSignal(p.lastWeb)}
+	return &sheet{artState: newArtState(p), app: a, page: p, pic: pic, selected: ui.NewSignal(0), editSlot: ui.NewSignal(0), findOpen: ui.NewSignal(false), marked: marked, cam: ui.NewSignal(m), position: ui.NewSignal(""), rows: make([]ui.Element, len(p.boxes)), labels: make([]ui.Rect, len(p.boxes)), classes: make(map[int]regionClass), revision: ui.NewSignal(0), busy: ui.NewSignal(false), progress: ui.NewSignal(p.lastWeb)}
 }
 
 func (v *sheet) transform() projection {
@@ -198,19 +202,61 @@ func (v *sheet) zoomAt(x, y, f float32) {
 	v.cam.Set(camera{zoom, x - (x-t.left)*ratio, y - (y-t.top)*ratio})
 }
 
-func (v *sheet) resizeHandle(pt ui.Point) (int, resizeEdge) {
-	if v.busy.Peek() || !v.frames.Peek() || len(v.boxes) == 0 || len(v.letters) != 0 {
-		return -1, 0
+func (v *sheet) scrollZoom(e ui.ScrollEvent) bool {
+	_, dy := e.Distance()
+	if dy == 0 {
+		return false
 	}
-	i := v.selected.Peek()
-	if i < 0 || i >= len(v.boxes) {
-		return -1, 0
+	if !e.Precise {
+		dy = float32(math.Copysign(50, float64(dy)))
 	}
-	t := v.transform()
-	b := t.box(v.boxes[i].rect)
+	v.zoomAt(e.X, e.Y, float32(math.Exp(-float64(dy)*.004)))
+	return true
+}
+
+func (edges resizeEdge) cursor() s.CursorShape {
+	switch edges {
+	case resizeLeft, resizeRight:
+		return s.CursorResizeEW
+	case resizeTop, resizeBottom:
+		return s.CursorResizeNS
+	case resizeLeft | resizeTop, resizeRight | resizeBottom:
+		return s.CursorResizeNWSE
+	default:
+		return s.CursorResizeNESW
+	}
+}
+
+func (v *sheet) textFrame() image.Rectangle {
+	id := v.activeLayer.Peek()
+	if id <= 0 || !v.hasLayer(id) || !v.frames.Peek() || v.tool.Peek() != moveTool {
+		return image.Rectangle{}
+	}
+	e := v.edits[id-1]
+	if e.text == nil || e.hidden {
+		return image.Rectangle{}
+	}
+	r, _ := e.text.chamber(v.pic.img.Rect)
+	return r.Intersect(v.pic.img.Rect)
+}
+
+func (v *sheet) resizeHandle(pt ui.Point) (int, image.Rectangle, resizeEdge) {
+	if v.busy.Peek() || !v.frames.Peek() {
+		return 0, image.Rectangle{}, 0
+	}
+	i, rect := v.selected.Peek(), v.textFrame()
+	switch {
+	case !rect.Empty():
+		i = -v.activeLayer.Peek()
+	case len(v.letters) == 0 && i >= 0 && i < len(v.boxes):
+		rect = v.boxes[i].rect
+	default:
+		return 0, image.Rectangle{}, 0
+	}
+	b := v.transform().box(rect)
 	// Keep the middle draggable even when a tiny box's handles overlap.
 	if pt.X > b.X+b.W/4 && pt.X < b.X+3*b.W/4 && pt.Y > b.Y+b.H/4 && pt.Y < b.Y+3*b.H/4 {
-		return i, 0
+		return i, rect, 0
 	}
 	var nearest resizeEdge
 	best := float32(8 * 8)
@@ -220,36 +266,43 @@ func (v *sheet) resizeHandle(pt ui.Point) (int, resizeEdge) {
 			best, nearest = d, h.edges
 		}
 	}
-	return i, nearest
+	return i, rect, nearest
 }
 
 func (v *sheet) updateResize(pt ui.Point) {
-	if !v.resizing || v.resizeIndex < 0 || v.resizeIndex >= len(v.boxes) {
+	if !v.resizing || v.resizeIndex >= len(v.boxes) {
 		return
 	}
-	t := v.transform()
-	dx := int(math.Round(float64((pt.X - v.start.X) / t.k)))
-	dy := int(math.Round(float64((pt.Y - v.start.Y) / t.k)))
-	r := v.resizeRect
-	if v.resizeEdges == 0 {
+	minSide := 1
+	if v.resizeIndex < 0 {
+		minSide = minTextSide
+	}
+	v.previewRect = v.dragRect(v.resizeRect, v.resizeEdges, v.start, pt, minSide)
+	v.stage.Repaint()
+}
+
+func (v *sheet) dragRect(r image.Rectangle, edges resizeEdge, from, to ui.Point, minSide int) image.Rectangle {
+	k := v.transform().k
+	dx := int(math.Round(float64((to.X - from.X) / k)))
+	dy := int(math.Round(float64((to.Y - from.Y) / k)))
+	if edges == 0 {
 		dx = clampInt(dx, -r.Min.X, v.Width-r.Max.X)
 		dy = clampInt(dy, -r.Min.Y, v.Height-r.Max.Y)
-		r = r.Add(image.Pt(dx, dy))
+		return r.Add(image.Pt(dx, dy))
 	}
-	if v.resizeEdges&resizeLeft != 0 {
-		r.Min.X = clampInt(r.Min.X+dx, 0, r.Max.X-1)
+	if edges&resizeLeft != 0 {
+		r.Min.X = clampInt(r.Min.X+dx, 0, r.Max.X-minSide)
 	}
-	if v.resizeEdges&resizeRight != 0 {
-		r.Max.X = clampInt(r.Max.X+dx, r.Min.X+1, v.Width)
+	if edges&resizeRight != 0 {
+		r.Max.X = clampInt(r.Max.X+dx, r.Min.X+minSide, v.Width)
 	}
-	if v.resizeEdges&resizeTop != 0 {
-		r.Min.Y = clampInt(r.Min.Y+dy, 0, r.Max.Y-1)
+	if edges&resizeTop != 0 {
+		r.Min.Y = clampInt(r.Min.Y+dy, 0, r.Max.Y-minSide)
 	}
-	if v.resizeEdges&resizeBottom != 0 {
-		r.Max.Y = clampInt(r.Max.Y+dy, r.Min.Y+1, v.Height)
+	if edges&resizeBottom != 0 {
+		r.Max.Y = clampInt(r.Max.Y+dy, r.Min.Y+minSide, v.Height)
 	}
-	v.previewRect = r
-	v.stage.Repaint()
+	return r
 }
 
 func clampInt(v, low, high int) int {
@@ -257,7 +310,7 @@ func clampInt(v, low, high int) int {
 }
 
 func (v *sheet) finishResize() {
-	if !v.resizing || v.resizeIndex < 0 || v.resizeIndex >= len(v.boxes) {
+	if !v.resizing || v.resizeIndex >= len(v.boxes) {
 		return
 	}
 	i := v.resizeIndex
@@ -268,16 +321,16 @@ func (v *sheet) finishResize() {
 	if current == v.resizeRect {
 		return
 	}
-	if len(v.letters) > 0 {
-		at := slot{v.page.index, i}
-		layer := v.letters[i].moved(current.Min.Sub(v.resizeRect.Min))
-		if err := v.doc.Peek().saveCaptions(captionChanges{at: layer}); err != nil {
-			v.problem.Set("Không thể di chuyển chữ: " + err.Error())
+	if i < 0 {
+		if v.resizeEdges != 0 {
+			v.beginTextResize(&captionGroup{slots: []slot{{v.page.index, i}}}, 0, current)
 			return
 		}
-		v.problem.Set("")
-		v.refreshPixels()
-		ui.Current().Toast("Đã lưu vị trí chữ vùng " + v.boxes[i].id)
+		v.translateLayer(-i, current.Min.Sub(v.resizeRect.Min))
+		return
+	}
+	if len(v.letters) > 0 {
+		v.translateLayer(-i-1, current.Min.Sub(v.resizeRect.Min))
 		return
 	}
 	if err := v.doc.Peek().updateRegion(v.boxes[i], current); err != nil {
@@ -304,7 +357,12 @@ func (v *sheet) choose(i int, reveal bool) {
 		return
 	}
 	v.selected.Set(i)
-	v.rows[i].ScrollIntoView(ui.ScrollIntoViewOptions{})
+	if !v.stackOpen.Peek() {
+		v.activeLayer.Set(0)
+	}
+	if v.showLayers.Peek() && !v.stackOpen.Peek() && v.rows[i].Valid() {
+		v.rows[i].ScrollIntoView(ui.ScrollIntoViewOptions{})
+	}
 	if !reveal {
 		return
 	}
@@ -318,26 +376,43 @@ func (v *sheet) choose(i int, reveal bool) {
 	}
 }
 
-func (v *sheet) focus(i int, k float32) {
-	b := v.displayRect(i)
+func (v *sheet) focus(i int, k float32) { v.focusRect(v.displayRect(i), k) }
+
+func (v *sheet) focusRect(b image.Rectangle, k float32) {
 	r := v.stage.Bounds()
 	v.cam.Set(camera{k * ui.Current().Scale().Peek(), (r.W - float32(b.Min.X+b.Max.X)*k) / 2, (r.H - float32(b.Min.Y+b.Max.Y)*k) / 2})
 }
 
-func (v *sheet) onPointer(e ui.PointerEvent) {
+func (v *sheet) draggableRegion(pt ui.Point) int {
+	i := v.hitRegion(pt, false)
+	if i >= 0 && (v.showsCaption(i) || len(v.letters) == 0 && v.frames.Peek()) {
+		return i
+	}
+	return -1
+}
+
+func (v *sheet) onPointer(e ui.PointerEvent, order []int) {
+	if e.Button == 1 {
+		return
+	}
+	if v.tool.Peek() != moveTool {
+		v.artPointer(e)
+		return
+	}
 	pt := ui.Point{X: e.X, Y: e.Y}
 	switch e.Kind {
 	case ui.PointerPress:
+		v.start, v.prev, v.dragged = pt, pt, false
+		v.selectMods = e.Mods
 		v.clicks = e.Clicks
 		v.selecting = e.Button == 0 && e.Mods&ui.Shift != 0 && len(v.letters) != 0
-		if i, edges := v.resizeHandle(pt); e.Button == 0 && edges != 0 {
+		if i, rect, edges := v.resizeHandle(pt); e.Button == 0 && !v.selecting && e.Mods != ui.Ctrl && edges != 0 {
 			v.resizing, v.resizeIndex, v.resizeEdges = true, i, edges
-			v.resizeRect = v.boxes[i].rect
+			v.resizeRect = rect
 			v.start, v.previewRect = pt, v.resizeRect
 			v.dragged = true
 			return
 		}
-		v.start, v.prev, v.dragged = pt, pt, false
 	case ui.PointerMove:
 		if v.resizing {
 			v.updateResize(pt)
@@ -353,17 +428,25 @@ func (v *sheet) onPointer(e ui.PointerEvent) {
 			return
 		}
 		if !v.dragged && e.Button == 0 && !v.busy.Peek() && v.batchPage.Peek() == 0 {
-			if i := v.hitRegion(v.start, false); i >= 0 && (v.showsCaption(i) || (len(v.letters) == 0 && v.frames.Peek())) {
+			if id := v.hitFreeText(v.start, order); id > 0 {
+				e := v.layer(id)
+				v.activeLayer.Set(id)
+				v.resizing, v.dragged, v.resizeIndex, v.resizeEdges = true, true, -id, 0
+				v.resizeRect = e.pixels.Rect
+				v.dragPreview(id, e.pixels)
+				v.updateResize(pt)
+				return
+			}
+			if i := v.draggableRegion(v.start); i >= 0 {
 				rect := v.displayRect(i)
 				v.selectRegion(i, false, false)
+				if v.showsCaption(i) {
+					v.activeLayer.Set(-i - 1)
+				}
 				v.resizing, v.dragged, v.resizeIndex, v.resizeEdges = true, true, i, 0
 				v.resizeRect = rect
 				if len(v.letters) > 0 {
-					base := image.NewRGBA(rect.Sub(rect.Min))
-					draw.Draw(base, base.Rect, v.pic.img, rect.Min, draw.Src)
-					v.paintLetters(base, rect, i)
-					v.dragBase = ui.NewBitmap(base).Pixelated()
-					v.dragType = ui.NewBitmap(v.letters[i].pixels).Pixelated()
+					v.dragPreview(-i-1, v.letters[i].pixels)
 				}
 				v.updateResize(pt)
 				return
@@ -389,10 +472,26 @@ func (v *sheet) onPointer(e ui.PointerEvent) {
 			}
 			return
 		}
+		if e.Button == 0 && v.selectMods == ui.Ctrl {
+			v.typeInBubble(v.transform().pixel(v.start.X, v.start.Y))
+			return
+		}
 		double := max(e.Clicks, v.clicks) >= 2
+		if id := v.hitFreeText(pt, order); id > 0 && !add {
+			v.activeLayer.Set(id)
+			v.stackOpen.Set(true)
+			if double {
+				v.editFreeText(id, image.Rectangle{})
+			}
+			return
+		}
+		v.activeLayer.Set(0)
 		if i := v.hitRegion(pt, true); i >= 0 {
 			v.selectRegion(i, false, add)
-			if double && !add && len(v.letters) > 0 {
+			if !add && v.showsCaption(i) {
+				v.activeLayer.Set(-i - 1)
+			}
+			if double && !add && v.hasLayer(-i-1) {
 				v.openCaption(i, false)
 			} else if double && !add {
 				v.inspect(i)
@@ -424,37 +523,26 @@ func (v *sheet) onPointer(e ui.PointerEvent) {
 }
 
 func (v *sheet) inspect(i int) {
-	b, r := v.displayRect(i), v.stage.Bounds()
-	v.focus(i, min(12/ui.Current().Scale().Peek(), r.W*.72/float32(b.Dx()), r.H*.7/float32(b.Dy())))
+	v.inspectRect(v.displayRect(i))
 }
 
-func (v *sheet) canvas() {
-	ui.Box().Ref(&v.stage).Label("Ảnh gốc").Style(s.Grow(1), s.MinHeight(0), s.Background(paper), s.Overflow(s.Clip), s.Cursor(s.CursorGrab), s.Pressed(s.Cursor(s.CursorGrabbing))).
-		OnPointer(v.onPointer).OnPointerMove(func(x, y float32) {
-		pos := v.transform().pixel(x, y)
-		if pos.In(image.Rect(0, 0, v.Width, v.Height)) {
-			v.position.Set(fmt.Sprintf("X %d   Y %d", pos.X, pos.Y))
-		} else {
-			v.position.Set("")
-		}
-	}).OnHover(func(inside bool) {
-		if !inside {
-			v.position.Set("")
-		}
-	}).
-		OnScroll(func(e ui.ScrollEvent) bool {
-			_, dy := e.Distance()
-			if dy == 0 {
-				return false
-			}
-			if !e.Precise {
-				dy = float32(math.Copysign(50, float64(dy)))
-			}
-			v.zoomAt(e.X, e.Y, float32(math.Exp(-float64(dy)*.004)))
-			return true
-		}).OnPinch(func(e ui.Pinch) { v.zoomAt(e.X, e.Y, e.Scale) }).Draw(v.paint)
+func (v *sheet) inspectRect(b image.Rectangle) {
+	r := v.stage.Bounds()
+	v.focusRect(b, min(12/ui.Current().Scale().Peek(), r.W*.72/float32(b.Dx()), r.H*.7/float32(b.Dy())))
+}
+
+func (v *sheet) stageView() {
+	ui.Box().Ref(&v.stage).Focusable().FocusRing(false).Label("Ảnh gốc").IgnoreInput(v.switching).Style(s.Grow(1), s.MinWidth(0), s.MinHeight(0), s.Background(s.Hex("#1b1b1b")), s.Overflow(s.Clip)).
+		PopoverMenu(v.canvasMenu).
+		OnScroll(v.scrollZoom).OnPinch(func(e ui.Pinch) { v.zoomAt(e.X, e.Y, e.Scale) }).Draw(v.paint)
+	v.stagePointer()
 	ui.Effect(func() {
 		v.cam.Get()
+		v.typing.Get()
+		v.tool.Get()
+		v.activeLayer.Get()
+		v.polygon.Get()
+		v.stackOpen.Get()
 		v.selected.Get()
 		for _, m := range v.marked {
 			m.Get()
@@ -470,12 +558,18 @@ func (v *sheet) paint(p *ui.Painter, r ui.Rect) {
 	t.left += r.X
 	t.top += r.Y
 	p.Clip(r, 0, func() {
-		p.Fill(t.box(image.Rect(0, 0, v.Width, v.Height)), white, 0)
+		pageBox := t.box(image.Rect(0, 0, v.Width, v.Height))
+		p.Fill(ui.Rect{X: pageBox.X - 1, Y: pageBox.Y - 1, W: pageBox.W + 2, H: pageBox.H + 3}, s.Hex("#0c0c0c"), 0)
+		p.Fill(pageBox, white, 0)
 		v.pic.draw(p, r, t)
+		if v.typing.Peek() {
+			return
+		}
 		if v.dragType != nil {
 			p.Image(v.dragBase, t.box(v.resizeRect), ui.FillBox)
 			p.Image(v.dragType, t.box(v.previewRect), ui.FillBox)
 		}
+		v.paintArt(p, t)
 		clear(v.labels)
 		if v.selecting && v.dragged {
 			area := v.selectionRect()
@@ -488,30 +582,34 @@ func (v *sheet) paint(p *ui.Painter, r ui.Rect) {
 			return
 		}
 		boxes := make([]ui.Rect, len(v.boxes))
+		frame := v.textFrame()
+		if v.resizing && v.resizeIndex < 0 && v.resizeEdges != 0 {
+			frame = v.previewRect
+		}
 		for i := range v.boxes {
 			boxes[i] = t.box(v.displayRect(i))
 		}
-		if v.resizing {
+		if v.resizing && v.resizeIndex >= 0 {
 			boxes[v.resizeIndex] = t.box(v.previewRect)
 		}
 		for i, b := range boxes {
-			if !overlap(b, r) {
+			if !overlap(b, r) || (!frame.Empty() && overlap(b, t.box(frame))) {
 				continue
 			}
-			col := blue
+			col := frameBlue
 			if v.showsCaption(i) {
 				col = s.Hex("#087c69")
 			}
 			if i == v.selected.Peek() || v.marked[i].Peek() {
-				col = orange
+				col = frameOrange
 			}
 			if v.marked[i].Peek() {
-				p.Border(ui.Rect{X: b.X - 4, Y: b.Y - 4, W: b.W + 8, H: b.H + 8}, blue, 2, 3)
+				p.Border(ui.Rect{X: b.X - 4, Y: b.Y - 4, W: b.W + 8, H: b.H + 8}, frameBlue, 2, 1)
 			}
 			if v.frames.Peek() {
 				// Draw outside the crop. Its first and last ink pixels remain visible.
-				p.Border(ui.Rect{X: b.X - 2, Y: b.Y - 2, W: b.W + 4, H: b.H + 4}, col, 2, 2)
-				if i == v.selected.Peek() && len(v.letters) == 0 {
+				p.Border(ui.Rect{X: b.X - 2, Y: b.Y - 2, W: b.W + 4, H: b.H + 4}, col, 1.5, 0)
+				if i == v.selected.Peek() && len(v.letters) == 0 && v.tool.Peek() == moveTool && frame.Empty() {
 					drawResizeHandles(p, b, col)
 				}
 			}
@@ -543,9 +641,11 @@ func resizeHandles(b ui.Rect) [8]handle {
 }
 
 func drawResizeHandles(p *ui.Painter, b ui.Rect, col s.Color) {
-	const size = float32(8)
+	const size = float32(7)
 	for _, point := range resizeHandles(b) {
-		p.Fill(ui.Rect{X: point.X - size/2, Y: point.Y - size/2, W: size, H: size}, col, 2)
+		handleBox := ui.Rect{X: point.X - size/2, Y: point.Y - size/2, W: size, H: size}
+		p.Fill(handleBox, white, 0)
+		p.Border(handleBox, col, 1.5, 0)
 	}
 }
 
@@ -583,7 +683,39 @@ func placeLabel(b, view ui.Rect, w float32, boxes, labels []ui.Rect) ui.Rect {
 }
 
 func badge(p *ui.Painter, r ui.Rect, text string, col s.Color) {
-	p.Fill(r, col, 4)
+	p.Fill(r, col, 2)
 	l := p.ShapeText(text, s.Of(s.FontSize(12), s.FontWeight(s.Bold)), 0)
 	p.Text(l, r.X+(r.W-l.Width)/2, r.Y+(r.H-l.Height)/2, white)
+}
+
+func (v *sheet) withoutLayer(id int, rect image.Rectangle) *ui.Bitmap {
+	base := image.NewRGBA(rect.Sub(rect.Min))
+	v.render(base, v.pic.original, rect, id, true)
+	return ui.NewBitmap(base).Pixelated()
+}
+
+func (v *sheet) dragPreview(id int, pixels *image.NRGBA) {
+	v.dragBase = v.withoutLayer(id, pixels.Rect)
+	v.dragType = ui.NewBitmap(pixels).Pixelated()
+}
+
+func (v *sheet) hitFreeText(pt ui.Point, ids []int) int {
+	if len(v.edits) == 0 {
+		return 0
+	}
+	pos := v.transform().pixel(pt.X, pt.Y)
+	for i := len(ids) - 1; i >= 0; i-- {
+		id := ids[i]
+		e := v.layer(id)
+		if e.hidden || !pos.In(e.pixels.Rect) {
+			continue
+		}
+		if id < 0 && !v.hideTranslations {
+			return 0
+		}
+		if id > 0 && e.text != nil {
+			return id
+		}
+	}
+	return 0
 }

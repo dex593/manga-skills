@@ -222,7 +222,7 @@ func (m *Manager) Get() (*Tab, error) {
 		return nil, err
 	}
 	alloc, end := c.NewExecAllocator(m.app, c.ExecPath(exe), c.UserDataDir(profile), c.Flag("profile-directory", name),
-		c.NoFirstRun, c.NoDefaultBrowserCheck, c.Flag("start-minimized", true), c.Flag("window-size", "1100,800"),
+		c.NoFirstRun, c.NoDefaultBrowserCheck, c.Flag("disable-background-mode", true), c.Flag("start-minimized", true), c.Flag("window-size", "1100,800"),
 		c.Flag("disable-backgrounding-occluded-windows", true),
 		c.Flag("disable-background-timer-throttling", true), c.Flag("disable-renderer-backgrounding", true), c.Flag("no-sandbox", false))
 	ctx, stop := c.NewContext(alloc)

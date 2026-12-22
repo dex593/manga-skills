@@ -13,6 +13,7 @@ type patch struct {
 	text      *typeItem
 	remaining *image.Alpha
 	hidden    bool
+	blob      string // Immutable recovery pixels, reusable across visibility and camera changes.
 }
 
 func (p patch) apply(dst *image.NRGBA) {
