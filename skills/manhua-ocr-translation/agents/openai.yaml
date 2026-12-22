@@ -1,0 +1,6 @@
+interface:
+  display_name: "OCR & Dịch manhua Trung–Việt"
+  short_description: "Đọc manhua Trung–Việt, rà điểm nối ảnh và lời thoại"
+  default_prompt: "Dùng $manhua-ocr-translation để OCR và dịch manhua tiếng Trung sang tiếng Việt. Tra SQLite ở gốc bộ trước mỗi bước, rà điểm nối ảnh, kiểm chéo rồi lưu bản đã duyệt."
+policy:
+  allow_implicit_invocation: true

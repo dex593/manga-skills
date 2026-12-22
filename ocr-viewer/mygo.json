@@ -1,0 +1,6 @@
+{
+  "name": "ocr-viewer",
+  "identifier": "io.github.dex593.ocrviewer",
+  "version": "1.0.0",
+  "out": "build"
+}

@@ -1,0 +1,35 @@
+CHƯƠNG [N] — [TÊN CHƯƠNG THEO NGUỒN]
+HỒ SƠ NHÂN VẬT, XƯNG HÔ VÀ TÓM TẮT
+Phạm vi: ảnh [mã đầu–mã cuối; ngoại lệ nếu có]; OCR đi kèm: [tên file].
+
+1. QUY ƯỚC SỬ DỤNG
+
+- Tên riêng: [dạng dùng cho từng nhóm tên; hệ phiên âm, thứ tự họ/tên và nguồn quy ước].
+- Xưng hô kế thừa: [chương mẫu/sổ quy ước]. Xưng hô mới ghi rõ là đề xuất.
+- [Quy ước quan trọng khác cần biết để đọc hồ sơ độc lập.]
+
+2. NHÂN VẬT
+
+[TÊN DÙNG CHÍNH] — [CHỮ GỐC]（[CÁCH ĐỌC CÓ CHỨNG CỨ]）
+- Bằng chứng tên: [đã xác nhận/tạm đọc/chưa rõ; ảnh/vị trí; tra chéo chương khác nếu có].
+- Xuất hiện: [hiện tại/hồi tưởng/chỉ được nhắc].
+- Vai trò trong chương: [dữ kiện].
+- Quan hệ: [đã xác nhận; lời tự nhận hoặc suy đoán phải ghi rõ].
+- Xưng hô: [cách đã dùng/phương án mới; người đối thoại và cảnh].
+
+[Lặp mục nhân vật khi cần; người vô danh dùng nhãn theo vai trò, không đặt tên.]
+
+3. QUAN HỆ VÀ XƯNG HÔ
+
+- [A] → [B]: [xưng] / [gọi]; [cảnh/thời điểm]; [đã dùng ở đâu hoặc đề xuất].
+- [B] → [A]: [xưng] / [gọi]; [cảnh/thời điểm]; [đã dùng ở đâu hoặc đề xuất].
+- [Thay đổi khi hồi tưởng, cãi vã, đóng vai hoặc lộ thân phận; bỏ nếu không có.]
+
+4. TÓM TẮT CỐT TRUYỆN
+
+[Viết các đoạn nối theo tiến trình chương. Nêu rõ chuyển hiện tại/hồi tưởng/trải nghiệm. Giữ người phát ngôn cho lời kể, giả thuyết; tách ý định khỏi hành động, quan hệ một chiều khỏi hai chiều. Kết ở điều thực sự đã xảy ra hoặc còn bỏ ngỏ.]
+
+5. ĐIỂM CẦN GIỮ KHI DỊCH
+
+- Ảnh [mã/vị trí]: [chữ nhỏ, tên, mã, chơi chữ hoặc quan hệ cần chú ý; quyết định và căn cứ].
+- Ảnh [mã/vị trí]: [điều chưa đọc rõ/chưa được xác nhận; ảnh hưởng tới bản dịch].

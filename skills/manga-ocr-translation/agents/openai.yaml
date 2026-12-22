@@ -1,0 +1,6 @@
+interface:
+  display_name: "OCR & Dịch manga Nhật–Việt"
+  short_description: "Đọc tranh, dịch sát nghĩa và trau chuốt lời thoại"
+  default_prompt: "Dùng $manga-ocr-translation cho truyện tiếng Nhật. Tự tra SQLite của bộ trước mỗi lượt OCR và dịch, xử lý đúng phạm vi, kiểm chéo và lưu bản dịch đã duyệt cùng dữ kiện vào bộ nhớ."
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,6 @@
+interface:
+  display_name: "OCR & Dịch manhwa Anh–Việt"
+  short_description: "Đọc manhwa Anh–Việt, rà điểm nối ảnh và lời thoại"
+  default_prompt: "Dùng $manhwa-en-vi-ocr-translation để OCR và dịch manhwa tiếng Anh sang tiếng Việt. Tra SQLite ở gốc bộ trước mỗi bước, rà điểm nối ảnh, kiểm chéo rồi lưu bản đã duyệt."
+policy:
+  allow_implicit_invocation: true

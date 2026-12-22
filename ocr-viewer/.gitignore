@@ -1,0 +1,122 @@
+# Binaries and build output
+/ocr-viewer
+/dist/
+/bin/
+*.zip
+*.7z
+*.exe
+*.exe~
+*.pdb
+*.msi
+*.dll
+*.so
+*.dylib
+*.test
+*.prof
+*.pprof
+go.work
+go.work.sum
+
+# Test and coverage output
+coverage.out
+coverage.html
+coverage/
+*.coverprofile
+
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+!.env.template
+.envrc
+*.local.json
+secrets/
+*.log
+*.tmp
+*.bak
+*.pem
+*.key
+*.pfx
+*.p12
+credentials.json
+secrets.json
+token.json
+cookies.txt
+cookies.json
+
+# Chrome and Gemini state, also when this module is extracted on its own
+/Gemini/
+/Afang/
+GeminiPhotoshopBridge/
+chrome-profile/
+User Data/
+gemini.json
+last-preset.txt
+last-chat-*.txt*
+web-source
+Cookies
+Cookies-journal
+Login Data
+Local State
+
+# Private project files in standalone checkouts
+QA/
+BAN_DICH/
+HO_SO/
+OCR/
+GHI_CHU.md
+*.sqlite*
+*.db
+*.db-*
+*_ocr.txt
+*_trans*.txt
+*_regions.json
+*_type_plan.json
+*_typeset.json
+*.memory.json
+*.context.json
+*.review.json
+*.psd
+*.psb
+*.tpl
+*.ttf
+*.ttc
+*.otf
+*.otc
+*.woff
+*.woff2
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.JPG
+*.JPEG
+*.PNG
+*.WEBP
+*.PSD
+*.TPL
+*.avif
+*.gif
+*.tif
+*.tiff
+*.bmp
+*.heic
+*.jxl
+!docs/images/*.png
+!docs/images/*.jpg
+!docs/images/*.webp
+
+# ohmygo local state
+.ohmygo/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# MyGo build output
+/build/
+/.mygo/
+mygo_windows_*.syso
